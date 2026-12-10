@@ -6,6 +6,7 @@ on:
     paths:
       - "terraform/modules/**"
       - "terraform/envs/*/infra/**"
+      - "terraform/envs/*/cicd/**"
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,9 @@ concurrency:
 env:
   TF_VERSION: "1.15.8"
   TF_IN_AUTOMATION: "true"
-  TF_DIR: terraform/envs/${{ github.ref_name == 'main' && 'prod' || github.ref_name }}/infra
+  ENV_DIR: terraform/envs/${{ github.ref_name == 'main' && 'prod' || github.ref_name }}
+  # Roots in apply order: the infrastructure, then the app delivery role (PX-115)
+  ROOTS: infra cicd
   PLAN_BUCKET: projectx-prod-tfstate-793806954363
 
 jobs:
@@ -46,17 +49,26 @@ jobs:
           terraform_wrapper: false
 
       - name: Init
-        run: terraform -chdir="$TF_DIR" init -input=false -lockfile=readonly
+        run: |
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" init -input=false -lockfile=readonly
+          done
 
       - name: Plan
         env:
           TF_VAR_api_public_access_cidrs: ${{ secrets.API_PUBLIC_ACCESS_CIDRS }}
-        run: terraform -chdir="$TF_DIR" plan -input=false -out=tfplan
+        run: |
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" plan -input=false -out=tfplan
+          done
 
       - name: Apply
-        run: terraform -chdir="$TF_DIR" apply -input=false tfplan
+        run: |
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" apply -input=false tfplan
+          done
 
-  # main, job 1: make the plan, save it, show it
+  # main, job 1: make the plans, save them, show them
   plan-production:
     name: Plan production
     if: github.ref_name == 'main'
@@ -80,32 +92,44 @@ jobs:
           terraform_wrapper: false
 
       - name: Init
-        run: terraform -chdir="$TF_DIR" init -input=false -lockfile=readonly
+        run: |
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" init -input=false -lockfile=readonly
+          done
 
       - name: Plan
         env:
           TF_VAR_api_public_access_cidrs: ${{ secrets.API_PUBLIC_ACCESS_CIDRS }}
-        run: terraform -chdir="$TF_DIR" plan -input=false -out=tfplan
+        run: |
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" plan -input=false -out=tfplan
+          done
 
-      - name: Show the plan to the reviewer
+      - name: Show the plans to the reviewer
         run: |
           {
             echo "## Production plan"
             echo "Approve the apply job only if this is what you expect."
-            echo '```text'
-            terraform -chdir="$TF_DIR" show -no-color tfplan
-            echo '```'
+            for r in $ROOTS; do
+              echo "### $r"
+              echo '```text'
+              terraform -chdir="$ENV_DIR/$r" show -no-color tfplan
+              echo '```'
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Save the plan in the private Production bucket
+      - name: Save the plans in the private Production bucket
         id: save
         run: |
-          sha=$(sha256sum "$TF_DIR/tfplan" | cut -d' ' -f1)
-          aws s3 cp "$TF_DIR/tfplan" "s3://$PLAN_BUCKET/plans/${{ github.run_id }}/tfplan"
+          for r in $ROOTS; do
+            aws s3 cp "$ENV_DIR/$r/tfplan" "s3://$PLAN_BUCKET/plans/${{ github.run_id }}/$r/tfplan"
+          done
+          # One fingerprint for all plans together
+          sha=$(cd "$ENV_DIR" && for r in $ROOTS; do sha256sum "$r/tfplan"; done | sha256sum | cut -d' ' -f1)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Saved plan SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Saved plans SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # main, job 2: waits for the reviewer, then applies that exact plan
+  # main, job 2: waits for the reviewer, then applies those exact plans
   apply-production:
     name: Apply production
     needs: plan-production
@@ -127,12 +151,25 @@ jobs:
           terraform_wrapper: false
 
       - name: Init
-        run: terraform -chdir="$TF_DIR" init -input=false -lockfile=readonly
-
-      - name: Download the approved plan and check it is unchanged
         run: |
-          aws s3 cp "s3://$PLAN_BUCKET/plans/${{ github.run_id }}/tfplan" "$TF_DIR/tfplan"
-          echo "${{ needs.plan-production.outputs.sha }}  $TF_DIR/tfplan" | sha256sum --check
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" init -input=false -lockfile=readonly
+          done
 
-      - name: Apply the approved plan
-        run: terraform -chdir="$TF_DIR" apply -input=false tfplan
+      - name: Download the approved plans and check they are unchanged
+        env:
+          EXPECTED_SHA: ${{ needs.plan-production.outputs.sha }}
+        run: |
+          for r in $ROOTS; do
+            aws s3 cp "s3://$PLAN_BUCKET/plans/${{ github.run_id }}/$r/tfplan" "$ENV_DIR/$r/tfplan"
+          done
+          actual=$(cd "$ENV_DIR" && for r in $ROOTS; do sha256sum "$r/tfplan"; done | sha256sum | cut -d' ' -f1)
+          echo "expected: $EXPECTED_SHA"
+          echo "actual:   $actual"
+          test "$actual" = "$EXPECTED_SHA"
+
+      - name: Apply the approved plans
+        run: |
+          for r in $ROOTS; do
+            terraform -chdir="$ENV_DIR/$r" apply -input=false tfplan
+          done
