@@ -48,3 +48,12 @@ module "environment" {
 output "cluster_name" {
   value = module.environment.cluster_name
 }
+
+
+output "database_address" {
+  value = module.environment.database_address
+}
+
+output "database_password_secret_arn" {
+  value = module.environment.database_password_secret_arn
+}
