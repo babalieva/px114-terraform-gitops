@@ -36,12 +36,16 @@ module "cicd" {
 
   env                = "dev"
   github_environment = "dev"
+
+  # The shared registry lives here; Staging and Production pull from it
+  create_registry  = true
+  pull_account_ids = ["626777121943", "793806954363"]
 }
 
 output "app_delivery_role_arn" {
   value = module.cicd.role_arn
 }
 
-output "ecr_repository_url" {
-  value = module.cicd.ecr_repository_url
+output "image_repository" {
+  value = module.cicd.image_repository
 }

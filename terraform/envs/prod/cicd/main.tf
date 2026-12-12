@@ -42,6 +42,6 @@ output "app_delivery_role_arn" {
   value = module.cicd.role_arn
 }
 
-output "ecr_repository_url" {
-  value = module.cicd.ecr_repository_url
+output "image_repository" {
+  value = module.cicd.image_repository
 }

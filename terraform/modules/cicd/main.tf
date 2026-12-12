@@ -15,9 +15,44 @@ variable "github_environment" {
   type = string # the app repo's GitHub environment: dev, staging or production
 }
 
+# Only the Dev account holds the shared image registry
+variable "create_registry" {
+  type    = bool
+  default = false
+}
+
+# Accounts whose clusters may pull from the shared registry (used only where it is created)
+variable "pull_account_ids" {
+  type    = list(string)
+  default = []
+}
+
+variable "registry_account_id" {
+  type    = string
+  default = "897021975553" # Dev
+}
+
 locals {
   github   = "token.actions.githubusercontent.com"
   app_repo = "repo:babalieva@285319486/projectx-app@1490565327"
+  repo_arn = "arn:aws:ecr:us-east-1:${var.registry_account_id}:repository/investment-app"
+
+  # Dev pushes the release image; Staging and Production only read it
+  push_actions = [
+    "ecr:BatchCheckLayerAvailability",
+    "ecr:InitiateLayerUpload",
+    "ecr:UploadLayerPart",
+    "ecr:CompleteLayerUpload",
+    "ecr:PutImage",
+    "ecr:BatchGetImage",
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:DescribeImages",
+  ]
+  read_actions = [
+    "ecr:BatchGetImage",
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:DescribeImages",
+  ]
 }
 
 # Reuse the GitHub OIDC provider this account already has (bootstrap / PX-110)
@@ -25,15 +60,38 @@ data "aws_iam_openid_connect_provider" "github" {
   url = "https://${local.github}"
 }
 
-# Where the app images live in this account
+# The one shared registry: the image is built once and every cluster pulls it
 resource "aws_ecr_repository" "app" {
-  name                 = "projectx-app"
+  count = var.create_registry ? 1 : 0
+
+  name                 = "investment-app"
   image_tag_mutability = "IMMUTABLE" # a tag always points to the same image
   force_delete         = true        # lab: teardown can delete it with images inside
 
   image_scanning_configuration {
     scan_on_push = true
   }
+}
+
+# Let the Staging and Production accounts pull from it
+resource "aws_ecr_repository_policy" "app" {
+  count = var.create_registry ? 1 : 0
+
+  repository = aws_ecr_repository.app[0].name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "PullFromOtherAccounts"
+      Effect    = "Allow"
+      Principal = { AWS = [for id in var.pull_account_ids : "arn:aws:iam::${id}:root"] }
+      Action = [
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:DescribeImages",
+      ]
+    }]
+  })
 }
 
 # The role the app repo borrows. It trusts the app repo only, never the infra repo.
@@ -56,9 +114,9 @@ resource "aws_iam_role" "app_delivery" {
   })
 }
 
-# Only what delivery needs: log in to ECR and push to this one repo
+# Dev: log in and push. Staging/Production: log in and read.
 resource "aws_iam_role_policy" "app_delivery" {
-  name = "ecr-push"
+  name = var.create_registry ? "ecr-push" : "ecr-read"
   role = aws_iam_role.app_delivery.id
 
   policy = jsonencode({
@@ -67,22 +125,14 @@ resource "aws_iam_role_policy" "app_delivery" {
       {
         Sid      = "EcrLogin"
         Effect   = "Allow"
-        Action   = "ecr:GetAuthorizationToken" # this action has no resource-level scope
+        Action   = ["ecr:GetAuthorizationToken"] # this action has no resource-level scope
         Resource = "*"
       },
       {
-        Sid    = "PushToAppRepoOnly"
-        Effect = "Allow"
-        Action = [
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:InitiateLayerUpload",
-          "ecr:UploadLayerPart",
-          "ecr:CompleteLayerUpload",
-          "ecr:PutImage",
-          "ecr:BatchGetImage",
-          "ecr:GetDownloadUrlForLayer"
-        ]
-        Resource = aws_ecr_repository.app.arn
+        Sid      = var.create_registry ? "PushReleaseImage" : "ReadReleaseImage"
+        Effect   = "Allow"
+        Action   = var.create_registry ? local.push_actions : local.read_actions
+        Resource = local.repo_arn
       }
     ]
   })
@@ -92,6 +142,6 @@ output "role_arn" {
   value = aws_iam_role.app_delivery.arn
 }
 
-output "ecr_repository_url" {
-  value = aws_ecr_repository.app.repository_url
+output "image_repository" {
+  value = "${var.registry_account_id}.dkr.ecr.us-east-1.amazonaws.com/investment-app"
 }
