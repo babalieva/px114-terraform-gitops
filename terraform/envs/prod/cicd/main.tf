@@ -36,6 +36,7 @@ module "cicd" {
 
   env                = "prod"
   github_environment = "production"
+  cluster_name       = "projectx-prod"
 }
 
 output "app_delivery_role_arn" {

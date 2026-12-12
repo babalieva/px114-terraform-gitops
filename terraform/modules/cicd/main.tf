@@ -32,6 +32,11 @@ variable "registry_account_id" {
   default = "897021975553" # Dev
 }
 
+# This environment's EKS cluster (created by the infra root, which runs first)
+variable "cluster_name" {
+  type = string
+}
+
 locals {
   github   = "token.actions.githubusercontent.com"
   app_repo = "repo:babalieva@285319486/projectx-app@1490565327"
@@ -136,6 +141,15 @@ resource "aws_iam_role_policy" "app_delivery" {
       }
     ]
   })
+}
+
+# Let the app role into this environment's cluster (PX-116 promotion checks).
+# No AWS access policy here: the only Kubernetes permissions come from the group,
+# which the app's Helm chart binds to a read-only Role in its own namespace.
+resource "aws_eks_access_entry" "app_delivery" {
+  cluster_name      = var.cluster_name
+  principal_arn     = aws_iam_role.app_delivery.arn
+  kubernetes_groups = ["promotion-checkers"]
 }
 
 output "role_arn" {

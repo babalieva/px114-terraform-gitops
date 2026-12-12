@@ -36,6 +36,7 @@ module "cicd" {
 
   env                = "staging"
   github_environment = "staging"
+  cluster_name       = "projectx-staging"
 }
 
 output "app_delivery_role_arn" {

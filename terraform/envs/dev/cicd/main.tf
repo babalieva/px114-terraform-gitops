@@ -36,6 +36,7 @@ module "cicd" {
 
   env                = "dev"
   github_environment = "dev"
+  cluster_name       = "projectx-dev"
 
   # The shared registry lives here; Staging and Production pull from it
   create_registry  = true
