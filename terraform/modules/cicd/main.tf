@@ -138,10 +138,18 @@ resource "aws_iam_role_policy" "app_delivery" {
         Effect   = "Allow"
         Action   = var.create_registry ? local.push_actions : local.read_actions
         Resource = local.repo_arn
+      },
+      {
+        Sid      = "FindOwnCluster" # "aws eks update-kubeconfig" needs this to build a kubeconfig
+        Effect   = "Allow"
+        Action   = ["eks:DescribeCluster"]
+        Resource = "arn:aws:eks:us-east-1:${data.aws_caller_identity.current.account_id}:cluster/${var.cluster_name}"
       }
     ]
   })
 }
+
+data "aws_caller_identity" "current" {}
 
 # Let the app role into this environment's cluster (PX-116 promotion checks).
 # No AWS access policy here: the only Kubernetes permissions come from the group,
