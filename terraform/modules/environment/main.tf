@@ -50,6 +50,16 @@ module "eks" {
   node_max_size       = 2
 }
 
+# One private PostgreSQL database per environment (PX-116)
+module "database" {
+  source = "../database"
+
+  name                     = local.name
+  vpc_id                   = module.vpc.vpc_id
+  subnet_ids               = module.vpc.private_subnet_ids
+  client_security_group_id = module.eks.cluster_security_group_id
+}
+
 # The pipeline creates the cluster, so give yourself access too
 resource "aws_eks_access_entry" "admin" {
   cluster_name  = module.eks.cluster_name
@@ -78,4 +88,12 @@ output "cluster_name" {
 
 output "vpc_id" {
   value = module.vpc.vpc_id
+}
+
+output "database_address" {
+  value = module.database.address
+}
+
+output "database_password_secret_arn" {
+  value = module.database.password_secret_arn
 }
